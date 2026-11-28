@@ -52,6 +52,11 @@ def on_screen(self, sel):
             s.p3[r, c], s.probs[r, c] = 1 - v[k, 0], v[k]
             s.p_core[r, c] = v[k, 1] if v[k].argmax() == 1 else 0.0
             s.t_top4[r, c], s.t_top16[r, c], s.t_max[r, c], s.t_mean[r, c], s.t_unit[r, c], s.t_core[r, c] = st[k]
+        if getattr(m, 'sup3', None):                  # the supervised oracle-label classifier (sup3.py) on the same tokens
+            with torch.no_grad():
+                pc = torch.stack([torch.softmax(net(tk.float()), 1) for net in m.sup3]).mean(0).cpu().numpy()
+            for k, (r, c, _) in enumerate(items[i:i + 128]):
+                s.sup_p[r, c] = pc[k]
         if getattr(m, 'seg3', None) is not None:      # a second token-level head on the same tokens (rl3 --state ...+seg)
             with torch.no_grad():
                 tl, ul = m.seg3(tk.float())
@@ -128,6 +133,8 @@ def new_state(m, tissue, p_g):
     s = slide_state(tissue, p_g)
     for k in ('t_top4', 't_top16', 't_max', 't_mean', 't_unit', 't_core') + (('s_top4', 's_top16', 's_max', 's_mean', 's_unit', 's_core') if getattr(m, 'seg3', None) is not None else ()):
         setattr(s, k, np.zeros(tissue.shape, np.float32))
+    if getattr(m, 'sup3', None):
+        s.sup_p = np.zeros(tissue.shape + (3,), np.float32)
     if m.tok6 is not None:
         s.g_max, s.g_mean = second_l6(m, *tissue.shape)
         s.g_key = 'g_max'
@@ -157,6 +164,24 @@ def run_ppo(a, m, pools, path, tissue, p_g, probs, tab):
     io.real = (pools, m, path, probs, tab)
     STASH['stage'] = 1
     return ppo_play(io, s, m)
+
+
+def run_sup3(a, m, pools, path, tissue, p_g, probs, tab):
+    """The supervised oracle-label classifier (sup3.py) as the L3 router: the supervised L6 screen (pg >= 0.6), one
+    leave / zoom / paint decision per screened unit from the classifier's probabilities at its operating point
+    (threshold on 1 - p(leave), paint share), then border tracing. -> painted, units segmented, rounds, units screened."""
+    from experiments.rlpolicy import sup3
+    s = new_state(m, tissue, p_g)
+    io = RR.RealEp(s, 1.0)
+    io.real = (pools, m, path, probs, tab)
+    STASH['stage'] = 1
+    scr = tissue & (s.pg >= 0.6)
+    io.on_screen(scr)
+    act = np.zeros(tissue.shape, np.int64)
+    act[scr] = sup3.decide(s.sup_p[scr], *m.sup3_point)
+    paint = scr & (act == sup3.PAINT)
+    z = segment_traced(io, s, scr & (act == sup3.ZOOM), paint, np.zeros_like(tissue))
+    return paint, int(z.sum()), 1, int(scr.sum())
 
 
 def ppo_play(io, s, m):
@@ -249,6 +274,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--theta', default=None, help='json with the numbers of policy.Theta and "key"')
     ap.add_argument('--policy', default=None, help='SEARCH@RUN: a PPO policy saved by rl3.py (instead of --theta)')
+    ap.add_argument('--sup3', default=None, help='SEARCH@KEY: a supervised oracle-label classifier saved by sup3.py (--arch pool) and its operating point, e.g. sup3_x@t0.05_p0.9')
     ap.add_argument('--tok3', required=True)
     ap.add_argument('--tok6', default=None, help='tag of the second L6 head (needed when theta has veto6 or r6)')
     ap.add_argument('--out_dir', required=True)
@@ -269,6 +295,8 @@ def main():
         name, rk = a.policy.split('@')
         run = pickle.load(open(f'{W.ROOT}/search/{name}/res.pkl', 'rb'))['runs'][rk]
         cfg, theta, a.tok6 = dict(policy=a.policy, key='t_top16', state=run['state']), P.RULE, run['tok6']
+    elif a.sup3:
+        cfg, theta = dict(policy=a.sup3, key='t_top16', state='supervised classifier on L3 tokens'), P.RULE
     else:
         cfg = json.load(open(a.theta))
         theta = P.Theta(**{k: cfg[k] for k in P.Theta._fields})
@@ -302,6 +330,23 @@ def main():
         m.seg3 = load_head(run['seg3'], -1, a.device) if run.get('seg3') else None
         m.nets = rl3.nets_of(run['nets'])
         RR.run_seq = run_ppo
+    m.sup3 = None
+    if a.sup3:
+        import pickle
+        from experiments.rlpolicy import sup3
+        from experiments.rlpolicy import where as W
+        name, key = a.sup3.split('@')
+        res = pickle.load(open(f'{W.ROOT}/search/{name}/res.pkl', 'rb'))
+        sa = SimpleNamespace(**res['args'])
+        assert sa.arch == 'pool', 'only the token architecture runs online (the pooled-embedding MLP needs its feature statistics)'
+        m.sup3 = []
+        for sd in res['nets_all']:
+            net = sup3.build(sa, 256).to(a.device).eval()
+            net.load_state_dict(sd)
+            m.sup3.append(net)
+        thr, _, tp = key.partition('_p')
+        m.sup3_point = ('argmax' if thr == 'argmax' else float(thr[1:]), float(tp) if tp else 0.5)
+        RR.run_seq = run_sup3
     m.verify = None
     if a.verify:
         from experiments.segfp.verify import Verifier
@@ -314,6 +359,8 @@ def main():
         m.tok3(m.embed([np.zeros((3, 224, 224), np.uint8)] * 2, m.pca_3).float())
         if getattr(m, 'seg3', None) is not None:
             m.seg3(m.embed([np.zeros((3, 224, 224), np.uint8)] * 2, m.pca_3).float())
+        for net in m.sup3 or []:
+            net(m.embed([np.zeros((3, 224, 224), np.uint8)] * 2, m.pca_3).float())
         tokens(m.enc, torch.zeros(2, 3, 224, 224, dtype=torch.uint8, device=a.device))
     torch.cuda.synchronize()
     for n in a.slides or names_of('test', 6):
@@ -328,7 +375,7 @@ def main():
         if a.verify:
             rec.update(STASH.get('verify', {}))
         json.dump(rec, open(tj, 'w'))
-    json.dump(dict(cfg, tok3=a.tok3, seg_ckpt=a.seg_ckpt, probe=a.probe, verify=a.verify, verify_ckpt=a.verify_ckpt), open(os.path.join(a.out_dir, 'run.json'), 'w'), indent=1)
+    json.dump(dict(cfg, sup3=a.sup3, tok3=a.tok3, seg_ckpt=a.seg_ckpt, probe=a.probe, verify=a.verify, verify_ckpt=a.verify_ckpt), open(os.path.join(a.out_dir, 'run.json'), 'w'), indent=1)
     open(os.path.join(a.out_dir, 'DONE'), 'w').write('done\n')
 
 
