@@ -235,6 +235,7 @@ def main():
     ap.add_argument('--eval_every', type=int, default=100)
     ap.add_argument('--patience', type=int, default=8, help='validation evaluations without improvement before stopping; 0 = run all steps, keep the best')
     ap.add_argument('--early', type=int, default=1, help='0 = no validation fold: train a.steps on the four folds')
+    ap.add_argument('--keep', nargs='*', default=[], help="operating points whose played routes are saved in res.pkl (each costs about 3 MB; the others are only printed). 'all' keeps every one")
     ap.add_argument('--seed', type=int, default=0)
     ap.add_argument('--seeds', type=int, default=1, help='ensemble: this many models (seeds seed .. seed + n - 1) per fold, probabilities averaged')
     ap.add_argument('--device', default='cuda:0')
@@ -257,6 +258,7 @@ def main():
             t = torch.from_numpy(np.ascontiguousarray(tok[i:i + 2048])).to(dev).float().flatten(2)
             e.append(torch.cat([t.mean(2)[:, :a.dims], t.amax(2)[:, :a.dims]], 1))
         X = torch.cat(e)
+        feat = dict(mu=X.mean(0).cpu(), sd=(X.std(0) + 1e-6).cpu(), dims=a.dims)     # kept for the timed runner
         X = (X - X.mean(0)) / (X.std(0) + 1e-6)          # features are fixed (nothing trained), so one standardisation serves every fold
     Y, sid, k_of = [], [], []
     for i, s in enumerate(slides):
@@ -310,7 +312,10 @@ def main():
         key = (thr if thr == 'argmax' else f't{thr}') + ('' if tp == 0.5 else f'_p{tp}')
         print(f'{key}: cross-fitted {fmt(S.summarise(cv))}  lost {sum(max(0, rule[i]["found"] - cv[i]["found"]) for i in tum)}  gained '
               f'{sum(max(0, cv[i]["found"] - rule[i]["found"]) for i in tum)}  | in-sample Dice {ins["dice"]:.4f}  FROC {ins["froc"]:.4f}  L2 {ins["l2"]:.0f}', flush=True)
-        res['runs'][key] = dict(cv=cv, nets=None, state=f'supervised {a.arch} on tokens, threshold {thr}', tok6=None, seg3=None)
+        if key in a.keep or 'all' in a.keep:
+            res['runs'][key] = dict(cv=cv, nets=None, state=f'supervised {a.arch} on tokens, threshold {thr}', tok6=None, seg3=None)
+    res['feat'] = feat if a.arch == 'mlp' else None
+    res['P'], res['PI'] = P.astype(np.float16), PI.astype(np.float16)      # cross-fitted / in-sample probabilities: any point can be replayed
     res['nets_all'] = nets_all        # the all-train models (one per ensemble member): what test slides would get
     pickle.dump(res, open(f'{out_dir}/res.pkl', 'wb'))
     print(f'done in {time.time() - t0:.0f} s', flush=True)

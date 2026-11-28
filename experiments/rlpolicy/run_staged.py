@@ -54,7 +54,12 @@ def on_screen(self, sel):
             s.t_top4[r, c], s.t_top16[r, c], s.t_max[r, c], s.t_mean[r, c], s.t_unit[r, c], s.t_core[r, c] = st[k]
         if getattr(m, 'sup3', None):                  # the supervised oracle-label classifier (sup3.py) on the same tokens
             with torch.no_grad():
-                pc = torch.stack([torch.softmax(net(tk.float()), 1) for net in m.sup3]).mean(0).cpu().numpy()
+                xin = tk.float()
+                if m.sup3_feat is not None:             # pooled-embedding MLP: mean || max over the unit's tokens, standardised
+                    t = xin.flatten(2)
+                    d = m.sup3_feat['dims']
+                    xin = (torch.cat([t.mean(2)[:, :d], t.amax(2)[:, :d]], 1) - m.sup3_feat['mu']) / m.sup3_feat['sd']
+                pc = torch.stack([torch.softmax(net(xin), 1) for net in m.sup3]).mean(0).cpu().numpy()
             for k, (r, c, _) in enumerate(items[i:i + 128]):
                 s.sup_p[r, c] = pc[k]
         if getattr(m, 'seg3', None) is not None:      # a second token-level head on the same tokens (rl3 --state ...+seg)
@@ -197,7 +202,12 @@ def ppo_play(io, s, m):
     scr = grid(scr_t)
     io.on_screen(scr)
     with torch.no_grad():
-        a3 = m.nets.pi3(rl3.states(s, m.run['state'], m.run['tok6'])[1]).argmax(1).numpy()
+        lg3 = m.nets.pi3(rl3.states(s, m.run['state'], m.run['tok6'])[1])
+    a3 = lg3.argmax(1).numpy()
+    if getattr(m, 'knob', None):          # the classifier's operating knobs on the policy's own L3 output (knobs.py)
+        from experiments.rlpolicy.sup3 import decide
+        a3 = np.zeros(len(scr_t), np.int64)
+        a3[scr_t] = decide(torch.softmax(lg3, 1).numpy()[scr_t], *m.knob)
     paint = grid(scr_t & (a3 == rl3.PAINT))
     if getattr(m, 'probe', None):
         z, rounds = probe_traced(io, s, grid(scr_t & (a3 == rl3.ZOOM)), paint, *m.probe)
@@ -283,6 +293,7 @@ def main():
     ap.add_argument('--slides', nargs='*', default=None)
     ap.add_argument('--verify', action='store_true', help='verify the routed map at level 1 at the end of each slide (segfp.verify.Verifier)')
     ap.add_argument('--verify_ckpt', default=None, help='level-1 verifier weights (default: the Verifier\'s own, the official level-1 stage-D head)')
+    ap.add_argument('--knob', default=None, help="KEY with --policy: play the L3 policy through sup3.decide's thresholds instead of argmax, e.g. t0.25_p0.9 or argmax_p0.9")
     ap.add_argument('--probe', default=None, help='B:RESCUE with --policy: probe-and-stop on the policy\'s zoom candidates (probe_eval.py)')
     ap.add_argument('--seg_thr', type=float, default=None, help="the L2 head's threshold in the border-tracing feedback (default run_real's 0.4, the stage-A head's)")
     a = ap.parse_args()
@@ -327,6 +338,10 @@ def main():
         from experiments.rlpolicy import rl3
         m.run = run
         m.probe = (int(a.probe.split(':')[0]), float(a.probe.split(':')[1])) if a.probe else None
+        m.knob = None
+        if a.knob:
+            thr, _, tp = a.knob.partition('_p')
+            m.knob = ('argmax' if thr == 'argmax' else float(thr[1:]), float(tp) if tp else 0.5)
         m.seg3 = load_head(run['seg3'], -1, a.device) if run.get('seg3') else None
         m.nets = rl3.nets_of(run['nets'])
         RR.run_seq = run_ppo
@@ -338,10 +353,12 @@ def main():
         name, key = a.sup3.split('@')
         res = pickle.load(open(f'{W.ROOT}/search/{name}/res.pkl', 'rb'))
         sa = SimpleNamespace(**res['args'])
-        assert sa.arch == 'pool', 'only the token architecture runs online (the pooled-embedding MLP needs its feature statistics)'
+        feat = res.get('feat')
+        assert sa.arch == 'pool' or feat is not None, 'a pooled-embedding MLP needs its saved feature statistics (res["feat"])'
+        m.sup3_feat = None if sa.arch == 'pool' else dict(dims=feat['dims'], mu=feat['mu'].to(a.device), sd=feat['sd'].to(a.device))
         m.sup3 = []
         for sd in res['nets_all']:
-            net = sup3.build(sa, 256).to(a.device).eval()
+            net = sup3.build(sa, 256 if sa.arch == 'pool' else 2 * feat['dims']).to(a.device).eval()
             net.load_state_dict(sd)
             m.sup3.append(net)
         thr, _, tp = key.partition('_p')
@@ -360,7 +377,8 @@ def main():
         if getattr(m, 'seg3', None) is not None:
             m.seg3(m.embed([np.zeros((3, 224, 224), np.uint8)] * 2, m.pca_3).float())
         for net in m.sup3 or []:
-            net(m.embed([np.zeros((3, 224, 224), np.uint8)] * 2, m.pca_3).float())
+            z = m.embed([np.zeros((3, 224, 224), np.uint8)] * 2, m.pca_3).float()
+            net(z if m.sup3_feat is None else torch.zeros(2, 2 * m.sup3_feat['dims'], device=a.device))
         tokens(m.enc, torch.zeros(2, 3, 224, 224, dtype=torch.uint8, device=a.device))
     torch.cuda.synchronize()
     for n in a.slides or names_of('test', 6):
@@ -375,7 +393,7 @@ def main():
         if a.verify:
             rec.update(STASH.get('verify', {}))
         json.dump(rec, open(tj, 'w'))
-    json.dump(dict(cfg, sup3=a.sup3, tok3=a.tok3, seg_ckpt=a.seg_ckpt, probe=a.probe, verify=a.verify, verify_ckpt=a.verify_ckpt), open(os.path.join(a.out_dir, 'run.json'), 'w'), indent=1)
+    json.dump(dict(cfg, knob=a.knob, sup3=a.sup3, tok3=a.tok3, seg_ckpt=a.seg_ckpt, probe=a.probe, verify=a.verify, verify_ckpt=a.verify_ckpt), open(os.path.join(a.out_dir, 'run.json'), 'w'), indent=1)
     open(os.path.join(a.out_dir, 'DONE'), 'w').write('done\n')
 
 
