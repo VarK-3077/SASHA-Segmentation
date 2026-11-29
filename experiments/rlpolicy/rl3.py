@@ -49,16 +49,24 @@ def states(s, kind, tok6):
     m = s.tissue
     c6 = [lg(s.pg), rank(s.pg, m), np.full(m.shape, np.log(m.sum() + 1.0) / 8)] + ([lg(s.g_max), lg(s.g_mean)] if tok6 else [])
     c3 = [lg(s.pg)] + ([lg(s.g_max)] if tok6 else [])
-    if 'sup' in kind:
+    parts = kind.split('+')      # exact names, so 'segu' does not also switch 'seg' on
+    if 'sup' in parts:
         c3 += [lg(s.p3), lg(s.p_core)]
-    elif 'pcore' in kind:    # the unit head's core probability without its tumour score p3
+    elif 'pcore' in parts:   # the unit head's core probability without its tumour score p3
         c3 += [lg(s.p_core)]
-    if 'tok' in kind:
+    if 'tok' in parts:
         c3 += [lg(s.t_top4), lg(s.t_top16), lg(s.t_max), lg(s.t_unit), lg(s.t_mean), lg(s.t_core)]
-    if 'seg' in kind:        # a second token-level head, trained on the L2 segmenter's own output (tag SEG3)
+    if any(k in parts for k in ('seg', 'segu', 'segu1', 'segt')):   # a second token-level head, trained on the L2 segmenter's own output (tag SEG3)
         if not hasattr(s, 's_unit'):
             s.add_tok3(SEG3, 's')
+    if 'seg' in parts:       # all six of its outputs
         c3 += [lg(s.s_top4), lg(s.s_top16), lg(s.s_max), lg(s.s_unit), lg(s.s_mean), lg(s.s_core)]
+    if 'segu' in parts:      # only its two unit-level outputs (holds tumour, is core): no token-score summaries
+        c3 += [lg(s.s_unit), lg(s.s_core)]
+    if 'segu1' in parts:     # only its unit output
+        c3 += [lg(s.s_unit)]
+    if 'segt' in parts:      # only the summaries of its token scores (top-4 mean, top-16 mean, max, mean): no unit-level output
+        c3 += [lg(s.s_top4), lg(s.s_top16), lg(s.s_max), lg(s.s_mean)]
     f = lambda cols: torch.from_numpy(np.stack([c[m] for c in cols], 1).astype(np.float32))
     if kind == 'emb':        # no head outputs at L3: the unit's pooled level-3 embedding (mean and max over its tokens)
         from experiments.rlpolicy import emb3

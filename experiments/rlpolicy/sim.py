@@ -191,6 +191,15 @@ def rule(s, tau=0.6, tz=0.5, tc=0.99):
     return finish(s, screened, routed & ~paint, paint)
 
 
+def rule_seg(s, tz, tc, tau=0.6, key='s_unit'):
+    """The supervised cascade with the segmenter-labelled token head (prefix s) in place of the supervised L3 unit
+    head: the same three fixed thresholds, on that head's unit and core probabilities; no learned policy."""
+    screened = s.tissue & (s.pg >= tau)
+    routed = screened & (getattr(s, key) >= tz)       # key: which of the head's outputs decides (unit probability, or a token-score summary)
+    paint = routed & (s.s_core >= tc)
+    return finish(s, screened, routed & ~paint, paint)
+
+
 def load(split, tok3=None, names=None, tok6=None):
     from experiments.rlpolicy.simtab import names_of
     out = [Slide(n, tok3) for n in (names or names_of(split))]

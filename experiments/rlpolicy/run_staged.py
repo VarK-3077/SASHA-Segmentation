@@ -171,6 +171,23 @@ def run_ppo(a, m, pools, path, tissue, p_g, probs, tab):
     return ppo_play(io, s, m)
 
 
+def run_rule_seg(a, m, pools, path, tissue, p_g, probs, tab):
+    """The supervised cascade with the segmenter-labelled token head in place of the supervised L3 unit head
+    (sim.rule_seg): L6 screen pg >= 0.6, segment when that head's unit probability reaches tz, paint when its core
+    probability reaches tc, border tracing. No learned policy. -> painted, units segmented, rounds, units screened."""
+    s = new_state(m, tissue, p_g)
+    io = RR.RealEp(s, 1.0)
+    io.real = (pools, m, path, probs, tab)
+    STASH['stage'] = 1
+    tz, tc = m.rule_seg
+    scr = tissue & (s.pg >= 0.6)
+    io.on_screen(scr)
+    routed = scr & (getattr(s, m.rule_key) >= tz)
+    paint = routed & (s.s_core >= tc)
+    z = segment_traced(io, s, routed & ~paint, paint, np.zeros_like(tissue))
+    return paint, int(z.sum()), 1, int(scr.sum())
+
+
 def run_sup3(a, m, pools, path, tissue, p_g, probs, tab):
     """The supervised oracle-label classifier (sup3.py) as the L3 router: the supervised L6 screen (pg >= 0.6), one
     leave / zoom / paint decision per screened unit from the classifier's probabilities at its operating point
@@ -285,6 +302,7 @@ def main():
     ap.add_argument('--theta', default=None, help='json with the numbers of policy.Theta and "key"')
     ap.add_argument('--policy', default=None, help='SEARCH@RUN: a PPO policy saved by rl3.py (instead of --theta)')
     ap.add_argument('--sup3', default=None, help='SEARCH@KEY: a supervised oracle-label classifier saved by sup3.py (--arch pool) and its operating point, e.g. sup3_x@t0.05_p0.9')
+    ap.add_argument('--rule_seg', default=None, help='TAG@zTZ_cTC: the fixed-threshold cascade on token head TAG (sim.rule_seg), e.g. s2@z0.3_c0.99')
     ap.add_argument('--tok3', required=True)
     ap.add_argument('--tok6', default=None, help='tag of the second L6 head (needed when theta has veto6 or r6)')
     ap.add_argument('--out_dir', required=True)
@@ -308,6 +326,8 @@ def main():
         cfg, theta, a.tok6 = dict(policy=a.policy, key='t_top16', state=run['state']), P.RULE, run['tok6']
     elif a.sup3:
         cfg, theta = dict(policy=a.sup3, key='t_top16', state='supervised classifier on L3 tokens'), P.RULE
+    elif a.rule_seg:
+        cfg, theta = dict(policy=a.rule_seg, key='t_top16', state='fixed thresholds on a token head'), P.RULE
     else:
         cfg = json.load(open(a.theta))
         theta = P.Theta(**{k: cfg[k] for k in P.Theta._fields})
@@ -345,6 +365,15 @@ def main():
         m.seg3 = load_head(run['seg3'], -1, a.device) if run.get('seg3') else None
         m.nets = rl3.nets_of(run['nets'])
         RR.run_seq = run_ppo
+    if a.rule_seg:
+        tag, key = a.rule_seg.split('@')
+        m.rule_key = 's_unit'
+        if ':' in tag:                       # TAG:OUTPUT, e.g. s2:top4 -> the threshold reads s_top4
+            tag, out = tag.split(':')
+            m.rule_key = 's_' + out
+        m.seg3 = load_head(tag, -1, a.device)
+        m.rule_seg = (float(key.split('_c')[0][1:]), float(key.split('_c')[1]))
+        RR.run_seq = run_rule_seg
     m.sup3 = None
     if a.sup3:
         import pickle
