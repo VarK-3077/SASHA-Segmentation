@@ -37,6 +37,13 @@ def lg(p):
     return np.log(p / (1 - p)) / 5
 
 
+def lgw(p):
+    """lg without the 1e-4 floor. The token heads' unit and core probabilities are so saturated that the useful
+    thresholds on them sit near 1e-6 to 1e-5 (rule_seg.py), which lg clips away; the 'w' state parts use this."""
+    p = np.clip(p.astype(np.float64), 1e-12, 1 - 1e-12)
+    return (np.log(p / (1 - p)) / 5).astype(np.float32)
+
+
 def rank(v, m):
     out = np.zeros(v.shape, np.float32)
     if m.sum() > 1:
@@ -56,7 +63,7 @@ def states(s, kind, tok6):
         c3 += [lg(s.p_core)]
     if 'tok' in parts:
         c3 += [lg(s.t_top4), lg(s.t_top16), lg(s.t_max), lg(s.t_unit), lg(s.t_mean), lg(s.t_core)]
-    if any(k in parts for k in ('seg', 'segu', 'segu1', 'segt')):   # a second token-level head, trained on the L2 segmenter's own output (tag SEG3)
+    if any(k in parts for k in ('seg', 'segu', 'segu1', 'segt', 'segw', 'seguw', 'segu1w')):   # a second token-level head, trained on the L2 segmenter's own output (tag SEG3)
         if not hasattr(s, 's_unit'):
             s.add_tok3(SEG3, 's')
     if 'seg' in parts:       # all six of its outputs
@@ -65,6 +72,12 @@ def states(s, kind, tok6):
         c3 += [lg(s.s_unit), lg(s.s_core)]
     if 'segu1' in parts:     # only its unit output
         c3 += [lg(s.s_unit)]
+    if 'segw' in parts:      # all six, the unit and core probabilities on the unclipped logit scale
+        c3 += [lg(s.s_top4), lg(s.s_top16), lg(s.s_max), lgw(s.s_unit), lg(s.s_mean), lgw(s.s_core)]
+    if 'seguw' in parts:     # unit + core on the unclipped logit scale
+        c3 += [lgw(s.s_unit), lgw(s.s_core)]
+    if 'segu1w' in parts:    # unit only, unclipped
+        c3 += [lgw(s.s_unit)]
     if 'segt' in parts:      # only the summaries of its token scores (top-4 mean, top-16 mean, max, mean): no unit-level output
         c3 += [lg(s.s_top4), lg(s.s_top16), lg(s.s_max), lg(s.s_mean)]
     f = lambda cols: torch.from_numpy(np.stack([c[m] for c in cols], 1).astype(np.float32))

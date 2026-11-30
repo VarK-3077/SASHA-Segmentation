@@ -24,6 +24,8 @@ def main():
     ap.add_argument('--tag', default='s2')
     ap.add_argument('--key', default='s_unit', help="the head output the zoom threshold reads: s_unit, s_top4, s_top16, s_max or s_mean")
     ap.add_argument('--keep', nargs='*', default=[])
+    ap.add_argument('--tz', nargs='*', type=float, default=list(TZ), help='zoom thresholds to sweep')
+    ap.add_argument('--tc', nargs='*', type=float, default=list(TC), help='paint thresholds on the core probability (above 1 = never paint)')
     a = ap.parse_args()
     slides = S.load('train', 't1')
     for s in slides:
@@ -33,8 +35,8 @@ def main():
     fmt = lambda m: f"{m['sec']:.3f} s  Dice {m['dice']:.4f}  FROC {m['froc']:.4f}  L3 {m['l3']:.0f}  L2 {m['l2']:.0f}  paint {m['paint']:.1f}  FP {m['fp']:.2f}"
     print('rule            ', fmt(S.summarise(rule)), flush=True)
     res = dict(names=[s.name for s in slides], rule=rule, runs={}, args=vars(a))
-    for tc in TC:
-        for tz in TZ:
+    for tc in a.tc:
+        for tz in a.tz:
             cv = [S.rule_seg(s, tz, tc, key=a.key) for s in slides]
             m = S.summarise(cv)
             key = f'z{tz}_c{tc}'
@@ -42,9 +44,10 @@ def main():
                   f'{sum(max(0, cv[i]["found"] - rule[i]["found"]) for i in tum)}  | in-sample Dice {m["dice"]:.4f}  FROC {m["froc"]:.4f}  L2 {m["l2"]:.0f}', flush=True)
             if key in a.keep:
                 res['runs'][key] = dict(cv=cv, nets=None, state=f'fixed thresholds on token head {a.tag}: {a.key} >= {tz}, core >= {tc}', tok6=None, seg3=a.tag)
-    out_dir = f'{W.ROOT}/search/rule_{a.tag}' + ('' if a.key == 's_unit' else '_' + a.key[2:])
-    os.makedirs(out_dir, exist_ok=True)
-    pickle.dump(res, open(f'{out_dir}/res.pkl', 'wb'))
+    if a.keep:      # a sweep that keeps nothing only prints, so it never overwrites saved routes
+        out_dir = f'{W.ROOT}/search/rule_{a.tag}' + ('' if a.key == 's_unit' else '_' + a.key[2:])
+        os.makedirs(out_dir, exist_ok=True)
+        pickle.dump(res, open(f'{out_dir}/res.pkl', 'wb'))
     print('done', flush=True)
 
 

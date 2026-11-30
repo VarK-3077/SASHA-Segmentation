@@ -8,8 +8,15 @@ import torch.nn.functional as F
 
 
 class TokHead(nn.Module):
-    def __init__(self, d_in=256, d=128, ctx=3, p_drop=0.2):
+    def __init__(self, d_in=256, d=128, ctx=3, p_drop=0.2, lin=False):
         super().__init__()
+        self.lin = lin
+        if lin:      # no encoder at all: one 1 x 1 conv on the raw tokens gives the token logit, and the unit logits are
+            self.ctx = None      # linear in the raw tokens' mean || max and the token logits' statistics
+            self.drop = nn.Dropout2d(p_drop)
+            self.tok = nn.Conv2d(d_in, 1, 1)
+            self.unit = nn.Linear(2 * d_in + 3, 2)
+            return
         self.proj = nn.Conv2d(d_in, d, 1)
         self.ctx = nn.Conv2d(d, d, ctx, padding=ctx // 2) if ctx > 1 else None
         self.hidden = nn.Conv2d(d, d, 1)
@@ -19,10 +26,13 @@ class TokHead(nn.Module):
 
     def forward(self, x):
         """x (B, 256, 16, 16) -> token logits (B, 16, 16), unit logits (B, 2)."""
-        h = F.gelu(self.proj(x))
-        if self.ctx is not None:
-            h = F.gelu(h + self.ctx(h))
-        h = F.gelu(self.hidden(h))
+        if self.lin:
+            h = x
+        else:
+            h = F.gelu(self.proj(x))
+            if self.ctx is not None:
+                h = F.gelu(h + self.ctx(h))
+            h = F.gelu(self.hidden(h))
         t = self.tok(self.drop(h))[:, 0]
         flat = t.flatten(1)
         stats = torch.stack([flat.amax(1), flat.topk(4, 1)[0].mean(1), torch.sigmoid(flat).mean(1)], 1)

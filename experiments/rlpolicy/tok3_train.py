@@ -46,6 +46,7 @@ def main():
     ap.add_argument('--d', type=int, default=128)
     ap.add_argument('--ctx', type=int, default=3)
     ap.add_argument('--drop', type=float, default=0.2)
+    ap.add_argument('--lin', type=int, default=0, help='1 = no encoder: a single 1 x 1 conv per token and linear unit logits (ctx 1 without --lin = a per-token MLP, no 3 x 3 conv)')
     ap.add_argument('--tok_pos', type=float, default=4.0, help='weight of tumour tokens in the token loss')
     ap.add_argument('--seed', type=int, default=0)
     ap.add_argument('--device', default='cuda:0')
@@ -64,7 +65,7 @@ def main():
     print(f'fold {a.fold}: {len(keep)} units loaded in {time.time() - t0:.0f} s', flush=True)
     gs = groups(frac)
     print('groups', [len(g) for g in gs], flush=True)
-    net = TokHead(d=a.d, ctx=a.ctx, p_drop=a.drop).to(a.device)
+    net = TokHead(d=a.d, ctx=a.ctx, p_drop=a.drop, lin=bool(a.lin)).to(a.device)
     opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=a.wd)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=a.steps, pct_start=0.05)
     log = []
