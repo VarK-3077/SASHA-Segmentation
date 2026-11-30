@@ -191,6 +191,16 @@ def rule(s, tau=0.6, tz=0.5, tc=0.99):
     return finish(s, screened, routed & ~paint, paint)
 
 
+def rule_seg2(s, key, ta, tb, tc, mode='or', tau=0.6):
+    """rule_seg on two of the head's scores at once: a token-score summary (key) against ta and the unit probability
+    against tb, joined by 'or' / 'and'; a threshold above 1 switches that score off. Paint as in rule_seg."""
+    screened = s.tissue & (s.pg >= tau)
+    a, b = getattr(s, key) >= ta, s.s_unit >= tb
+    routed = screened & ((a | b) if mode == 'or' else (a & b))
+    paint = routed & (s.s_core >= tc)
+    return finish(s, screened, routed & ~paint, paint)
+
+
 def rule_seg(s, tz, tc, tau=0.6, key='s_unit'):
     """The supervised cascade with the segmenter-labelled token head (prefix s) in place of the supervised L3 unit
     head: the same three fixed thresholds, on that head's unit and core probabilities; no learned policy."""

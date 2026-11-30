@@ -17,7 +17,7 @@ from experiments.rlpolicy.tok3_model import TokHead
 def load_head(tag, fold, device):
     d = f'{W.head_dir(tag)}/f{fold}'
     cfg = json.load(open(f'{d}/run.json'))
-    net = TokHead(d=cfg['d'], ctx=cfg['ctx'], p_drop=cfg['drop'], lin=bool(cfg.get('lin', 0))).to(device)
+    net = TokHead(d=cfg['d'], ctx=cfg['ctx'], p_drop=cfg['drop'], lin=bool(cfg.get('lin', 0)), unit_only=bool(cfg.get('unit_only', 0))).to(device)
     net.load_state_dict(torch.load(f'{d}/head.pt', map_location=device))
     return net.eval()
 

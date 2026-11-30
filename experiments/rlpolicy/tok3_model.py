@@ -8,9 +8,10 @@ import torch.nn.functional as F
 
 
 class TokHead(nn.Module):
-    def __init__(self, d_in=256, d=128, ctx=3, p_drop=0.2, lin=False):
+    def __init__(self, d_in=256, d=128, ctx=3, p_drop=0.2, lin=False, unit_only=False):
         super().__init__()
         self.lin = lin
+        self.unit_only = unit_only      # the same model end to end minus everything that belongs to the token output only
         if lin:      # no encoder at all: one 1 x 1 conv on the raw tokens gives the token logit, and the unit logits are
             self.ctx = None      # linear in the raw tokens' mean || max and the token logits' statistics
             self.drop = nn.Dropout2d(p_drop)
@@ -22,6 +23,10 @@ class TokHead(nn.Module):
         self.hidden = nn.Conv2d(d, d, 1)
         self.drop = nn.Dropout2d(p_drop)
         self.tok = nn.Conv2d(d, 1, 1)
+        if unit_only:        # no token logit, and so no token-score statistics into the unit MLP: mean || max -> MLP
+            self.tok = None
+            self.unit = nn.Sequential(nn.Linear(2 * d, d), nn.GELU(), nn.Dropout(p_drop), nn.Linear(d, 2))
+            return
         self.unit = nn.Sequential(nn.Linear(2 * d + 3, d), nn.GELU(), nn.Dropout(p_drop), nn.Linear(d, 2))
 
     def forward(self, x):
@@ -33,6 +38,8 @@ class TokHead(nn.Module):
             if self.ctx is not None:
                 h = F.gelu(h + self.ctx(h))
             h = F.gelu(self.hidden(h))
+        if self.unit_only:   # token logits are a constant (probability 0) so every caller keeps its two outputs
+            return x.new_full((x.shape[0],) + tuple(x.shape[2:]), -30.0), self.unit(torch.cat([h.mean((2, 3)), h.amax((2, 3))], 1))
         t = self.tok(self.drop(h))[:, 0]
         flat = t.flatten(1)
         stats = torch.stack([flat.amax(1), flat.topk(4, 1)[0].mean(1), torch.sigmoid(flat).mean(1)], 1)

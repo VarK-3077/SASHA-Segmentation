@@ -47,6 +47,7 @@ def main():
     ap.add_argument('--ctx', type=int, default=3)
     ap.add_argument('--drop', type=float, default=0.2)
     ap.add_argument('--lin', type=int, default=0, help='1 = no encoder: a single 1 x 1 conv per token and linear unit logits (ctx 1 without --lin = a per-token MLP, no 3 x 3 conv)')
+    ap.add_argument('--unit_only', type=int, default=0, help='1 = the unit head alone: no token logit, no token loss, the unit MLP reads mean || max only')
     ap.add_argument('--tok_pos', type=float, default=4.0, help='weight of tumour tokens in the token loss')
     ap.add_argument('--seed', type=int, default=0)
     ap.add_argument('--device', default='cuda:0')
@@ -65,7 +66,7 @@ def main():
     print(f'fold {a.fold}: {len(keep)} units loaded in {time.time() - t0:.0f} s', flush=True)
     gs = groups(frac)
     print('groups', [len(g) for g in gs], flush=True)
-    net = TokHead(d=a.d, ctx=a.ctx, p_drop=a.drop, lin=bool(a.lin)).to(a.device)
+    net = TokHead(d=a.d, ctx=a.ctx, p_drop=a.drop, lin=bool(a.lin), unit_only=bool(a.unit_only)).to(a.device)
     opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=a.wd)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=a.steps, pct_start=0.05)
     log = []
@@ -79,7 +80,7 @@ def main():
         w = 1 + (a.tok_pos - 1) * y
         l_tok = (F.binary_cross_entropy_with_logits(t, y, reduction='none') * w).mean()
         l_unit = F.binary_cross_entropy_with_logits(u[:, 0], (f > 0).float()) + F.binary_cross_entropy_with_logits(u[:, 1], (f >= 0.9).float())
-        loss = l_tok + 0.5 * l_unit
+        loss = l_unit if a.unit_only else l_tok + 0.5 * l_unit
         opt.zero_grad()
         loss.backward()
         opt.step()

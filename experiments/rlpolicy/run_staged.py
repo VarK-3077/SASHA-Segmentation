@@ -182,7 +182,11 @@ def run_rule_seg(a, m, pools, path, tissue, p_g, probs, tab):
     tz, tc = m.rule_seg
     scr = tissue & (s.pg >= 0.6)
     io.on_screen(scr)
-    routed = scr & (getattr(s, m.rule_key) >= tz)
+    want = getattr(s, m.rule_key) >= tz
+    if getattr(m, 'rule_b', None) is not None:      # a second threshold, on the unit probability (sim.rule_seg2)
+        tb, mode = m.rule_b
+        want = (want | (s.s_unit >= tb)) if mode == 'or' else (want & (s.s_unit >= tb))
+    routed = scr & want
     paint = routed & (s.s_core >= tc)
     z = segment_traced(io, s, routed & ~paint, paint, np.zeros_like(tissue))
     return paint, int(z.sum()), 1, int(scr.sum())
@@ -372,7 +376,9 @@ def main():
             tag, out = tag.split(':')
             m.rule_key = 's_' + out
         m.seg3 = load_head(tag, -1, a.device)
-        m.rule_seg = (float(key.split('_c')[0][1:]), float(key.split('_c')[1]))
+        kp = key.split('_')                  # zTZ_cTC[_bTB_or|and]: the optional part adds a unit-probability threshold
+        m.rule_seg = (float(kp[0][1:]), float(kp[1][1:]))
+        m.rule_b = (float(kp[2][1:]), kp[3]) if len(kp) > 2 else None
         RR.run_seq = run_rule_seg
     m.sup3 = None
     if a.sup3:
