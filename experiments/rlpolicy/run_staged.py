@@ -48,6 +48,11 @@ def on_screen(self, sel):
             tl, ul = m.tok3(tk.float())
             top = ((torch.sigmoid(tl) * 255).round() / 255).flatten(1).sort(1, descending=True)[0]
             st = torch.stack([top[:, :4].mean(1), top[:, :16].mean(1), top[:, 0], top.mean(1), torch.sigmoid(ul[:, 0]), torch.sigmoid(ul[:, 1])], 1).cpu().numpy()
+        if getattr(m, 'emb_stats', None) is not None:   # embedding-state policies (rl3 --state emb*): the unit's tokens
+            t = tk.float().flatten(2)                    # pooled per channel as mean || max and standardised, as emb3.py caches them
+            e = ((torch.cat([t.mean(2), t.amax(2)], 1) - m.emb_stats[0]) / m.emb_stats[1]).cpu().numpy()
+            for k, (r, c, _) in enumerate(items[i:i + 128]):
+                s.emb[r, c] = e[k]
         for k, (r, c, _) in enumerate(items[i:i + 128]):
             s.p3[r, c], s.probs[r, c] = 1 - v[k, 0], v[k]
             s.p_core[r, c] = v[k, 1] if v[k].argmax() == 1 else 0.0
@@ -140,6 +145,8 @@ def new_state(m, tissue, p_g):
         setattr(s, k, np.zeros(tissue.shape, np.float32))
     if getattr(m, 'sup3', None):
         s.sup_p = np.zeros(tissue.shape + (3,), np.float32)
+    if getattr(m, 'emb_stats', None) is not None:
+        s.emb = np.zeros(tissue.shape + (512,), np.float32)
     if m.tok6 is not None:
         s.g_max, s.g_mean = second_l6(m, *tissue.shape)
         s.g_key = 'g_max'
@@ -158,6 +165,10 @@ def attach_policy(m, spec, tok3, device):
     m.tok3, m.key, m.tok6, m.run = load_head(tok3, -1, device), 't_top16', None, run
     m.seg3 = load_head(run['seg3'], -1, device) if run.get('seg3') else None
     m.nets = rl3.nets_of(run['nets'])
+    m.emb_stats = None
+    if str(run['state']).startswith('emb'):
+        st = np.load(f'{W.ROOT}/emb3/stats.npz')
+        m.emb_stats = (torch.from_numpy(st['mean']).float().to(device), torch.from_numpy(st['std']).float().to(device))
     RR.RealEp.on_screen = on_screen
     return run
 
@@ -368,6 +379,11 @@ def main():
             m.knob = ('argmax' if thr == 'argmax' else float(thr[1:]), float(tp) if tp else 0.5)
         m.seg3 = load_head(run['seg3'], -1, a.device) if run.get('seg3') else None
         m.nets = rl3.nets_of(run['nets'])
+        m.emb_stats = None
+        if str(run['state']).startswith('emb'):      # embedding-state policy: on_screen pools and standardises the tokens
+            from experiments.rlpolicy import where as W
+            st = np.load(f'{W.ROOT}/emb3/stats.npz')
+            m.emb_stats = (torch.from_numpy(st['mean']).float().to(a.device), torch.from_numpy(st['std']).float().to(a.device))
         RR.run_seq = run_ppo
     if a.rule_seg:
         tag, key = a.rule_seg.split('@')

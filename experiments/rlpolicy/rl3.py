@@ -83,7 +83,7 @@ def states(s, kind, tok6):
     f = lambda cols: torch.from_numpy(np.stack([c[m] for c in cols], 1).astype(np.float32))
     if kind in ('emb', 'emb_mean', 'emb_max'):   # no head outputs at L3: the unit's pooled level-3 embedding
         from experiments.rlpolicy import emb3    # emb = mean || max over its tokens (512), emb_mean / emb_max = one half (256)
-        e = emb3.grid(s)[m]
+        e = (s.emb if hasattr(s, 'emb') else emb3.grid(s))[m]   # the timed runner fills s.emb from the tokens it reads
         return f(c6), torch.from_numpy(np.ascontiguousarray(e if kind == 'emb' else e[:, :256] if kind == 'emb_mean' else e[:, 256:]))
     return f(c6), f(c3)
 
