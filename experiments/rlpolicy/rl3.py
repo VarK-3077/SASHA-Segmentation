@@ -81,9 +81,10 @@ def states(s, kind, tok6):
     if 'segt' in parts:      # only the summaries of its token scores (top-4 mean, top-16 mean, max, mean): no unit-level output
         c3 += [lg(s.s_top4), lg(s.s_top16), lg(s.s_max), lg(s.s_mean)]
     f = lambda cols: torch.from_numpy(np.stack([c[m] for c in cols], 1).astype(np.float32))
-    if kind == 'emb':        # no head outputs at L3: the unit's pooled level-3 embedding (mean and max over its tokens)
-        from experiments.rlpolicy import emb3
-        return f(c6), torch.from_numpy(emb3.grid(s)[m])
+    if kind in ('emb', 'emb_mean', 'emb_max'):   # no head outputs at L3: the unit's pooled level-3 embedding
+        from experiments.rlpolicy import emb3    # emb = mean || max over its tokens (512), emb_mean / emb_max = one half (256)
+        e = emb3.grid(s)[m]
+        return f(c6), torch.from_numpy(np.ascontiguousarray(e if kind == 'emb' else e[:, :256] if kind == 'emb_mean' else e[:, 256:]))
     return f(c6), f(c3)
 
 
